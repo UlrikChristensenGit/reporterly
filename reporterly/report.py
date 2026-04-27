@@ -1,40 +1,46 @@
-from typing import Callable
+from typing import Any
+
 import plotly.graph_objects as go
-import itertools
-
-
-Callback = Callable[[...], go.Figure | list[go.Figure]]
 
 
 class Report:
-
     def __init__(
         self,
-        callback: Callback,
-        **filters: dict[str, list],
     ):
-        self.callback = callback
-        self.filters = filters
+        self.mapping: list[tuple[dict[str, Any], go.Figure | list[go.Figure]]] = []
 
-    def to_html(self):
+    def add(self, selection: dict[str, Any], figure: go.Figure | list[go.Figure]):
+        self.mapping.append((selection, figure))
+
+    def _get_filters(self):
+        filters = {}
+        for item, _ in self.mapping:
+            for arg, value in item.items():
+                if arg not in filters:
+                    filters[arg] = set()
+                filters[arg].add(value)
+
+        return filters
+
+    def _make_filters_html(self):
         filters_html = ""
-        for arg, values in self.filters.items():
+        for label, options in self._get_filters().items():
             options_html = ""
-            for value in values:
-                options_html += f"<option value='{hash(value)}'>{value}</option>"
+            for option in options:
+                options_html += f"<option value='{hash(option)}'>{option}</option>"
 
             filters_html += f"""
-            <label>{arg}</label>
-            <select id='{arg}' name='{arg}'>
+            <label>{label}</label>
+            <select id='{label}' name='{label}'>
                 {options_html}
             </select>
             """
 
+        return filters_html
+
+    def _make_figures_html(self):
         figs_html = ""
-        first = True
-        for combination in itertools.product(*list(self.filters.values())):
-            kwargs = dict(zip(self.filters.keys(), combination))
-            figs = self.callback(**kwargs)
+        for selection, figs in self.mapping:
             if not isinstance(figs, (list, tuple)):
                 figs = [figs]
 
@@ -43,23 +49,22 @@ class Report:
                 inner_fig_html = fig.to_html(
                     full_html=False,
                     config=dict(responsive=True, scrollZoom=False, doubleClick=False),
-                    include_plotlyjs="cdn"
+                    include_plotlyjs="cdn",
                 )
 
-                if first:
-                    display = "block"
-                else:
-                    display = "none"
+                selection_hashes = [str(hash(value)) for value in selection.values()]
 
-                combination_hashes = [str(hash(value)) for value in combination]
-    
                 figs_html += f"""
-                <div class="figure" id="{'-'.join(combination_hashes)}" style="display:{display};">
+                <div class="figure" id="{'-'.join(selection_hashes)}" style="display:none;">
                     {inner_fig_html}
                 </div>
                 """
 
-            first = False
+        return figs_html
+
+    def to_html(self):
+        filters_html = self._make_filters_html()
+        figs_html = self._make_figures_html()
 
         html = f"""
         <!DOCTYPE html>
@@ -82,8 +87,11 @@ class Report:
                 }}
 
                 #main {{
+                    display: flex;
+                    flex-direction: column;
                     width: 100%;
                     max-width: 2000px;
+                    height: 100%;
                 }}
 
                 .filters {{
@@ -96,11 +104,26 @@ class Report:
 
                 .content {{
                     width: 100%;
+                    height: 100%;
+                    min-height: 0;
+                    display: flex;
+                    flex-direction: column;
+                    flex-grow: 1;
                 }}
 
                 .figure {{
                     display: block;
                     width: 100%;
+                    height: 100%;
+                }}
+
+                /* Force Plotly's inner divs to fill height */
+                .figure > div {{
+                    height: 100% !important;
+                }}
+
+                .figure .plotly-graph-div {{
+                    height: 100% !important;
                 }}
 
             </style>
@@ -129,6 +152,11 @@ class Report:
                         window.dispatchEvent(new Event('resize'));
                     }});
                 }});
+                // Run on page load
+                window.addEventListener('load', () => {{
+                    const event = new Event('change');
+                    filters.forEach(filter => filter.dispatchEvent(event));
+                }});
             </script>
         </body>
         """
@@ -139,5 +167,5 @@ class Report:
         return self.to_html()
 
     def write_html(self, path):
-        with open(path, "w", encoding='utf-8') as output_file:
+        with open(path, "w", encoding="utf-8") as output_file:
             output_file.write(self.to_html())
